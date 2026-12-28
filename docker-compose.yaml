@@ -1,22 +1,93 @@
-version: "3.8"
+name: audiophile
+
 services:
-  nginx-react-client:
+  client:
     build:
       context: .
-      dockerfile: ./client/Dockerfile
-    container_name: nginx-react
-    env_file:
-      - ./client/.env.local
+      dockerfile: docker/client/Dockerfile
+    container_name: audiophile-client
     depends_on:
-      - backend
+      server:
+        condition: service_healthy
     ports:
-      - 5173:80
+      - "5173:80"
 
-  backend:
+  server:
     build:
-      context: ./server
-    container_name: node-server
-    env_file:
-      - ./server/config.env
+      context: .
+      dockerfile: docker/server/Dockerfile
+    container_name: audiophile-server
+    environment:
+      PORT: 8080
+      DB_CONNECTION: ${DB_CONNECTION:-mongodb://mongo:27017/audiophile}
+      KEYCLOAK_ISSUER_URI: http://localhost:8180/realms/audiophile
+      KEYCLOAK_JWK_SET_URI: http://keycloak:8080/realms/audiophile/protocol/openid-connect/certs
+      CLIENT_URL: ${CLIENT_URL:-http://localhost:5173,http://localhost}
+      AWS_S3_REGION: ${AWS_S3_REGION:-eu-west-3}
+      AWS_S3_BUCKET_NAME: ${AWS_S3_BUCKET_NAME:-audiophile}
+      AWS_S3_ACCESS_KEY: ${AWS_S3_ACCESS_KEY:-local}
+      AWS_S3_SECRET_KEY: ${AWS_S3_SECRET_KEY:-local}
+      AWS_S3_ENDPOINT: ${AWS_S3_ENDPOINT-http://storage:9090}
+      AWS_S3_PUBLIC_ENDPOINT: ${AWS_S3_PUBLIC_ENDPOINT-http://localhost:9090}
+      STRIPE_KEY: ${STRIPE_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_REDIRECT_URL: ${STRIPE_REDIRECT_URL:-http://localhost:5173}
+    depends_on:
+      mongo:
+        condition: service_healthy
+      keycloak:
+        condition: service_started
+      storage:
+        condition: service_started
     ports:
-      - 8080:8080
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/actuator/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  mongo:
+    image: mongo:8.0
+    container_name: audiophile-mongo
+    volumes:
+      - mongo-data:/data/db
+    ports:
+      - "27017:27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.4
+    container_name: audiophile-keycloak
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
+      KC_HOSTNAME: http://localhost:8180
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+    volumes:
+      - ./docker/keycloak/realm-audiophile.json:/opt/keycloak/data/import/realm-audiophile.json:ro
+      - keycloak-data:/opt/keycloak/data
+    ports:
+      - "8180:8080"
+
+  storage:
+    image: adobe/s3mock:5.2.3
+    container_name: audiophile-storage
+    environment:
+      COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: audiophile
+      COM_ADOBE_TESTING_S3MOCK_STORE_ROOT: /s3mockroot
+      COM_ADOBE_TESTING_S3MOCK_STORE_RETAIN_FILES_ON_EXIT: "true"
+    volumes:
+      - storage-data:/s3mockroot
+    ports:
+      - "9090:9090"
+
+volumes:
+  mongo-data:
+  keycloak-data:
+  storage-data:
